@@ -42,6 +42,7 @@ typedef struct {
   char  *license;
   char  *age_rating;
   char  *homepage;         /* NULL when absent */
+  GStrv  commands;         /* terminal commands linked into ~/.local/bin, may be empty */
 
   /* optional release overrides (see README: picking the latest release) */
   char    *asset_x86_64;   /* regex, NULL when absent */

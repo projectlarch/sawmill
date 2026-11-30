@@ -100,6 +100,13 @@ falls back to the repository page.
 README; open each URL and keep only real screenshots of the app (not logos, banners, diagrams or
 animated demos). Delete the file if none are left.
 
+**commands**: terminal commands the AppImage provides, one per line; the client links each as
+`~/.local/bin/<name>` to the AppImage. Only for AppImages that choose what to run from the name they
+are started as (`$ARGV0`), so say which and check the README or the AppRun script confirms it. The
+draft fills it from a README block `Exposed commands:` followed by a fenced list. Don't add it for
+ordinary GUI apps, and never list names of common system tools (`ls`, `sudo`, `python3`) unless the
+app really is that tool. Delete the file if empty.
+
 **icon.png**: the draft picks an image from the repository and makes it 256x256. **Always look at it**
 (read the PNG). It must be the app's own icon: not a wordmark with text, not another brand's logo, not
 a framework's default icon, not a nightly or beta variant. If it is wrong, find the right file and set it:

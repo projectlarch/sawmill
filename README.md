@@ -47,8 +47,8 @@ way, Sawmill stays where it is and adds no launcher for itself.
 
 **Uninstall:** delete `~/.local/share/sawmill/github.com/projectlarch/sawmill/` and
 `~/.local/share/applications/sawmill-github.com-projectlarch-sawmill.desktop`. Apps you installed with Sawmill
-stay until you uninstall them; remove `~/.local/share/sawmill/` and the `sawmill-*.desktop` launchers
-to remove everything, and `~/.cache/sawmill/` for the catalog copy.
+stay until you uninstall them; remove `~/.local/share/sawmill/`, the `sawmill-*.desktop` launchers and
+any `~/.local/bin` links into `~/.local/share/sawmill/` to remove everything, and `~/.cache/sawmill/` for the catalog copy.
 
 | Folder | What it is |
 |---|---|
@@ -75,6 +75,7 @@ catalog/
     ├── age-rating         all | 7+ | 12+ | 16+ | 18+
     ├── homepage           optional, https
     ├── thumbnails         optional, comma-separated https screenshot URLs
+    ├── commands           optional, terminal commands linked into ~/.local/bin (one per line)
     └── assets, tag-pattern, prereleases    optional overrides, only when the automatic pick is wrong
 ```
 
@@ -136,6 +137,17 @@ kept), with `Exec`, `TryExec` and `Icon` pointing at the installed files. The `.
 unpacked with the AppImage's `--appimage-extract`, so the AppImage's runtime runs briefly during install;
 the app itself does not. If the AppImage has no icon, the catalog's `icon.png` is used. Uninstall removes
 the launcher and the app's folder. A cancelled or failed first install leaves nothing behind.
+
+**Terminal commands.** An entry with a `commands` file gets one symlink per name in `~/.local/bin`, all
+pointing at `app.AppImage`. This is for AppImages that pick what to run from the name they are started
+as (`$ARGV0`), such as [projectlarch/node](https://github.com/projectlarch/node) with `node`, `npm` and
+`npx`. The path never changes across updates, so links keep working. Sawmill only creates a link where
+nothing exists yet, and only replaces or removes links that point at its own `app.AppImage`; a name that
+is already taken (a system `node`, another app) is left alone and the install says so. The links Sawmill
+made are recorded in the app's folder as `commands`; updates add and drop links to match the catalog,
+and uninstall removes them. When Sawmill has to create `~/.local/bin`, most distributions only add it to
+`PATH` at the next login, and the install says so. A README can list its commands for the `draft` tool as
+`Exposed commands:` followed by a fenced block with one name per line.
 
 Running AppImages needs FUSE (`fusermount`, and `libfuse2` for older AppImages).
 

@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <string.h>
 #include <sys/utsname.h>
+#include <unistd.h>
 #include <glib/gstdio.h>
 #include <gio/gdesktopappinfo.h>
 #include <json-glib/json-glib.h>
@@ -43,6 +44,26 @@ store_install_desktop_path (StoreApp *a)
     if (!g_ascii_isalnum (*p) && *p != '-' && *p != '_' && *p != '.')
       *p = '-';
   return g_build_filename (g_get_user_data_dir (), "applications", slug, NULL);
+}
+
+char *
+store_install_bin_dir (void)
+{
+  return g_build_filename (g_get_home_dir (), ".local", "bin", NULL);
+}
+
+static char *
+commands_record_path (const char *install_dir)
+{
+  return g_build_filename (install_dir, "commands", NULL);
+}
+
+/* Is path a symlink to this exact AppImage? Only such links are ever replaced or removed. */
+static gboolean
+is_our_link (const char *path, const char *appimage)
+{
+  g_autofree char *target = g_file_read_link (path, NULL);
+  return target && g_str_equal (target, appimage);
 }
 
 void
@@ -120,9 +141,14 @@ typedef struct {
   char             *asset_rx, *tag_pattern;
   gboolean          prereleases;
   char             *install_dir, *appimage, *desktop;
+  GStrv             commands;       /* from the catalog */
   StoreProgressFunc progress;
   gpointer          progress_data;
   double            last_reported;
+
+  /* results, read on the main thread after the task finished */
+  GStrv             skipped_commands;   /* names taken by a file that is not ours */
+  gboolean          created_bin_dir;
 } Job;
 
 static void
@@ -131,6 +157,7 @@ job_free (Job *j)
   g_free (j->id); g_free (j->host); g_free (j->owner); g_free (j->repo); g_free (j->title); g_free (j->summary);
   g_free (j->catalog_icon); g_free (j->asset_rx); g_free (j->tag_pattern);
   g_free (j->install_dir); g_free (j->appimage); g_free (j->desktop);
+  g_strfreev (j->commands); g_strfreev (j->skipped_commands);
   g_free (j);
 }
 
@@ -862,6 +889,89 @@ copy_file (const char *from, const char *to, GError **error)
 
 static Job *job_new (StoreApp *a, GTask *task);
 
+/* ---------- terminal commands in ~/.local/bin ---------- */
+
+static GStrv
+read_command_record (const char *install_dir)
+{
+  g_autofree char *path = commands_record_path (install_dir);
+  g_autofree char *text = NULL;
+
+  if (!g_file_get_contents (path, &text, NULL, NULL))
+    return g_new0 (char *, 1);
+  return g_strsplit_set (g_strstrip (text), "\n", -1);
+}
+
+/* Remove the links named in the record that still point at this AppImage, except those in keep. */
+static void
+unlink_commands (const char *install_dir, const char *appimage, const char * const *keep)
+{
+  g_autofree char *bin = store_install_bin_dir ();
+  g_auto (GStrv) recorded = read_command_record (install_dir);
+
+  for (guint i = 0; recorded[i]; i++)
+    {
+      g_autofree char *path = NULL;
+      if (!*recorded[i] || strchr (recorded[i], '/') || (keep && g_strv_contains (keep, recorded[i])))
+        continue;
+      path = g_build_filename (bin, recorded[i], NULL);
+      if (is_our_link (path, appimage))
+        g_unlink (path);
+    }
+}
+
+/* Link every catalog command to the AppImage (it picks what to run from the name it is started as),
+ * drop links for commands the catalog no longer lists, and record which links are ours. A name that
+ * is already taken by anything else (a system tool, another app) is left alone and reported. */
+static gboolean
+link_commands (Job *j, GError **error)
+{
+  g_autofree char *bin = store_install_bin_dir ();
+  g_autofree char *record = commands_record_path (j->install_dir);
+  g_autoptr (GStrvBuilder) skipped = g_strv_builder_new ();
+  g_autoptr (GString) text = g_string_new (NULL);
+
+  unlink_commands (j->install_dir, j->appimage, (const char * const *) j->commands);
+  if (j->commands[0] && !g_file_test (bin, G_FILE_TEST_IS_DIR))
+    {
+      if (g_mkdir_with_parents (bin, 0755) != 0)
+        {
+          g_set_error (error, G_IO_ERROR, g_io_error_from_errno (errno), "Cannot create %s: %s", bin, g_strerror (errno));
+          return FALSE;
+        }
+      j->created_bin_dir = TRUE;
+    }
+  for (guint i = 0; j->commands[i]; i++)
+    {
+      g_autofree char *path = g_build_filename (bin, j->commands[i], NULL);
+      if (is_our_link (path, j->appimage) || symlink (j->appimage, path) == 0)
+        g_string_append_printf (text, "%s\n", j->commands[i]);
+      else
+        g_strv_builder_add (skipped, j->commands[i]);
+    }
+  j->skipped_commands = g_strv_builder_end (skipped);
+  if (!text->len)
+    {
+      g_unlink (record);
+      return TRUE;
+    }
+  return g_file_set_contents (record, text->str, -1, error);
+}
+
+const char * const *
+store_install_skipped_commands (GAsyncResult *result)
+{
+  Job *j = g_task_get_task_data (G_TASK (result));
+  return (const char * const *) j->skipped_commands;
+}
+
+gboolean
+store_install_created_bin_dir (GAsyncResult *result)
+{
+  Job *j = g_task_get_task_data (G_TASK (result));
+  return j->created_bin_dir;
+}
+
 /* ---------- the worker ---------- */
 
 static void
@@ -923,7 +1033,8 @@ install_thread (GTask *task, gpointer source, gpointer data, GCancellable *cance
     g_unlink (old_svg);
     icon_dest = g_build_filename (j->install_dir, name, NULL);
   }
-  if (!copy_file (icon_src, icon_dest, &error) || !write_launcher (j, meta, icon_dest, &error))
+  if (!copy_file (icon_src, icon_dest, &error) || !write_launcher (j, meta, icon_dest, &error)
+      || !link_commands (j, &error))
     goto fail;
   refresh_mime_cache (j->desktop);
   remove_tree (work);
@@ -975,6 +1086,7 @@ job_new (StoreApp *a, GTask *task)
   j->install_dir = store_install_dir (a);
   j->appimage = store_install_appimage_path (a);
   j->desktop = store_install_desktop_path (a);
+  j->commands = g_strdupv (a->commands);
   return j;
 }
 
@@ -1034,8 +1146,10 @@ store_uninstall (StoreApp *a, GError **error)
 {
   g_autofree char *desktop = store_install_desktop_path (a);
   g_autofree char *dir = store_install_dir (a);
+  g_autofree char *appimage = store_install_appimage_path (a);
   g_autofree char *parent = NULL;
 
+  unlink_commands (dir, appimage, NULL);
   if (g_unlink (desktop) != 0 && errno != ENOENT)
     {
       g_set_error (error, G_IO_ERROR, g_io_error_from_errno (errno), "Cannot remove %s: %s", desktop, g_strerror (errno));

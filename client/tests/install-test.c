@@ -96,6 +96,13 @@ main (int argc, char **argv)
     g_autofree char *cmd = g_strdup_printf ("ls -la '%s'; echo '--- %s'; cat '%s'", dir, desktop, desktop);
     system (cmd);
   }
+  for (guint i = 0; a->commands[i]; i++)
+    {
+      g_autofree char *bin = store_install_bin_dir ();
+      g_autofree char *link = g_build_filename (bin, a->commands[i], NULL);
+      g_autofree char *target = g_file_read_link (link, NULL);
+      g_print ("command %s -> %s\n", link, target ? target : "(not linked)");
+    }
   if (argc > 3 && g_str_equal (argv[3], "--keep"))
     return 0;
 
@@ -107,6 +114,15 @@ main (int argc, char **argv)
   {
     g_autofree char *dir = store_install_dir (a);
     g_autofree char *desktop = store_install_desktop_path (a);
+    for (guint i = 0; a->commands[i]; i++)
+      {
+        g_autofree char *bin = store_install_bin_dir ();
+        g_autofree char *link = g_build_filename (bin, a->commands[i], NULL);
+        g_autofree char *target = g_file_read_link (link, NULL);
+        g_autofree char *appimage = store_install_appimage_path (a);
+        if (target && g_str_equal (target, appimage))
+          g_print ("command %s STILL THERE\n", link);
+      }
     g_print ("after uninstall: folder %s, launcher %s, state %s\n",
              g_file_test (dir, G_FILE_TEST_EXISTS) ? "STILL THERE" : "removed",
              g_file_test (desktop, G_FILE_TEST_EXISTS) ? "STILL THERE" : "removed",

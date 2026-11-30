@@ -53,6 +53,39 @@ read_list (const char *dir, const char *name)
   return g_strv_builder_end (b);
 }
 
+/* Command names become file names in ~/.local/bin, so only plain names are accepted. */
+static gboolean
+valid_command (const char *name)
+{
+  if (!g_ascii_isalnum (name[0]) || strlen (name) > 64)
+    return FALSE;
+  for (const char *p = name; *p; p++)
+    if (!g_ascii_isalnum (*p) && !strchr ("._+-", *p))
+      return FALSE;
+  return TRUE;
+}
+
+static GStrv
+read_commands (const char *dir)
+{
+  g_auto (GStrv) all = read_list (dir, "commands");
+  g_autoptr (GStrvBuilder) b = g_strv_builder_new ();
+  guint n = 0;
+
+  for (guint i = 0; all[i] && n < 16; i++)
+    {
+      gboolean dup = FALSE;
+      for (guint k = 0; k < i; k++)
+        dup |= g_str_equal (all[k], all[i]);
+      if (valid_command (all[i]) && !dup)
+        {
+          g_strv_builder_add (b, all[i]);
+          n++;
+        }
+    }
+  return g_strv_builder_end (b);
+}
+
 static GStrv
 tokens (const char *text)
 {
@@ -82,7 +115,7 @@ store_app_free (StoreApp *a)
 {
   g_free (a->id); g_free (a->host); g_free (a->owner); g_free (a->repo); g_free (a->dir);
   g_free (a->title); g_free (a->summary); g_free (a->description);
-  g_strfreev (a->keywords); g_strfreev (a->categories); g_strfreev (a->thumbnails);
+  g_strfreev (a->keywords); g_strfreev (a->categories); g_strfreev (a->thumbnails); g_strfreev (a->commands);
   g_free (a->developer); g_free (a->license); g_free (a->age_rating); g_free (a->homepage);
   g_free (a->asset_x86_64); g_free (a->asset_aarch64); g_free (a->tag_pattern); g_free (a->installed_version); g_free (a->latest_version);
   g_clear_object (&a->job);
@@ -123,6 +156,7 @@ load_app (const char *dir, const char *host, const char *owner, const char *repo
   a->license = read_line (dir, "license");
   a->age_rating = read_line (dir, "age-rating");
   a->homepage = read_line (dir, "homepage");
+  a->commands = read_commands (dir);
   a->tag_pattern = read_line (dir, "tag-pattern");
   {
     g_autofree char *pre = read_line (dir, "prereleases");

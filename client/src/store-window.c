@@ -203,7 +203,19 @@ install_done (GObject *src, GAsyncResult *res, gpointer data)
     }
   store_install_load_state (a);
   if (tag)
-    msg = g_strdup_printf (was_update ? "%s was updated to %s" : "%s %s is installed", a->title, tag);
+    {
+      const char * const *skipped = store_install_skipped_commands (res);
+      GString *m = g_string_new (NULL);
+      g_string_printf (m, was_update ? "%s was updated to %s" : "%s %s is installed", a->title, tag);
+      if (skipped && skipped[0])
+        {
+          g_autofree char *names = g_strjoinv (", ", (char **) skipped);
+          g_string_append_printf (m, ". Not added to ~/.local/bin, the name is taken: %s", names);
+        }
+      else if (a->commands[0] && store_install_created_bin_dir (res))
+        g_string_append (m, ". Open a new terminal or log in again to use its commands");
+      msg = g_string_free (m, FALSE);
+    }
   else if (g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
     msg = g_strdup_printf ("Installing %s was cancelled", a->title);
   else
@@ -262,8 +274,12 @@ static void
 on_uninstall (GtkButton *b, StoreApp *a)
 {
   g_autofree char *heading = g_strdup_printf ("Uninstall %s?", a->title);
-  AdwDialog *d = adw_alert_dialog_new (heading, "The app and its launcher will be removed. "
-                                                "Your documents and settings are kept.");
+  g_autofree char *names = g_strjoinv (", ", a->commands);
+  g_autofree char *body = a->commands[0]
+    ? g_strdup_printf ("The app, its launcher and its terminal commands (%s) will be removed. "
+                       "Your documents and settings are kept.", names)
+    : g_strdup ("The app and its launcher will be removed. Your documents and settings are kept.");
+  AdwDialog *d = adw_alert_dialog_new (heading, body);
 
   adw_alert_dialog_add_responses (ADW_ALERT_DIALOG (d), "cancel", "_Cancel", "uninstall", "_Uninstall", NULL);
   adw_alert_dialog_set_response_appearance (ADW_ALERT_DIALOG (d), "uninstall", ADW_RESPONSE_DESTRUCTIVE);
@@ -975,6 +991,12 @@ open_app (StoreApp *a)
     GtkWidget *glyph = store_glyph_icon_new (GLYPH_CODE, 18);
     flow_add (ctx, context_tile (glyph, "lz-blue", hosted, repo_caption));
   }
+  if (a->commands[0])
+    {
+      g_autofree char *names = g_strjoinv (", ", a->commands);
+      flow_add (ctx, context_tile (icon_image ("utilities-terminal-symbolic"), "lz-neutral",
+                                   "Terminal Commands", names));
+    }
   gtk_box_append (GTK_BOX (box), ctx);
 
   /* links */

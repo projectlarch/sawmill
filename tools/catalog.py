@@ -33,6 +33,8 @@ Layout (the client clones this repository and reads these files directly):
         age-rating    all | 7+ | 12+ | 16+ | 18+
         homepage      optional: https URL
         thumbnails    optional: comma-separated https image URLs
+        commands      optional: terminal commands, one per line; each is linked as ~/.local/bin/<name>
+                      to the AppImage, which must pick what to run from the name it is started as
         assets        optional override: lines "<arch> <regex>" (x86_64, aarch64)
         tag-pattern   optional override: regex release tags must match
         prereleases   optional override: "yes" to allow prereleases
@@ -66,10 +68,11 @@ AGE_RATINGS = ("all", "7+", "12+", "16+", "18+")
 HOSTS = {"github.com": "github", "gitlab.com": "gitlab", "codeberg.org": "gitea"}
 
 REQUIRED = ("title", "description", "keywords", "categories", "icon.png", "developer", "license", "age-rating")
-OPTIONAL = ("homepage", "thumbnails", "assets", "tag-pattern", "prereleases")
+OPTIONAL = ("homepage", "thumbnails", "commands", "assets", "tag-pattern", "prereleases")
 
 NAME_PART = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 KEYWORD = re.compile(r"^[a-z0-9][a-z0-9+.-]*$")
+COMMAND = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$")
 SPDX = re.compile(r"^(LicenseRef-[A-Za-z0-9.-]+|[A-Za-z0-9.+-]+)( (AND|OR|WITH) [A-Za-z0-9.+-]+)*$")
 
 
@@ -212,6 +215,16 @@ def check_entry(d: Path, root: Path, category_ids: set[str]) -> list[str]:
         for u in urls:
             if not u.startswith("https://") or " " in u:
                 errs.append(f"thumbnails: '{u}' is not an https URL")
+
+    if (t := text("commands")) is not None:
+        cmds = [c.strip() for c in t.splitlines() if c.strip()]
+        if not 1 <= len(cmds) <= 16:
+            errs.append(f"commands: {len(cmds)} given, must be 1-16 (or delete the file)")
+        for c in cmds:
+            if not COMMAND.match(c):
+                errs.append(f"commands: '{c}' must be a plain name: letters, digits and . _ + - (max 64, starts with a letter or digit)")
+        if len(set(cmds)) != len(cmds):
+            errs.append("commands: duplicates")
 
     icon = d / "icon.png"
     if icon.is_file():
@@ -610,10 +623,34 @@ IMG_HTML = re.compile(r"<img\b[^>]*>", re.I)
 SCREENSHOT = re.compile(r"screen|preview|demo|showcase|ui[-_.]|interface|window", re.I)
 
 
-def find_thumbnails(owner: str, repo: str, branch: str) -> list[str]:
+def fetch_readme(owner: str, repo: str) -> str:
     try:
-        readme = http_get(f"https://api.github.com/repos/{owner}/{repo}/readme", accept="application/vnd.github.raw").decode()
+        return http_get(f"https://api.github.com/repos/{owner}/{repo}/readme", accept="application/vnd.github.raw").decode()
     except ToolError:
+        return ""
+
+
+# A README can list the commands an app manager should link, as "Exposed commands:" followed by a
+# fenced block with one name per line.
+EXPOSED_COMMANDS = re.compile(r"^Exposed commands:\s*\n\s*```[^\n]*\n(.*?)^\s*```", re.M | re.S)
+
+
+def find_commands(readme: str) -> list[str]:
+    m = EXPOSED_COMMANDS.search(readme)
+    if not m:
+        return []
+    cmds = []
+    for line in m.group(1).splitlines():
+        c = line.strip()
+        if c and COMMAND.match(c) and c not in cmds:
+            cmds.append(c)
+    return cmds[:16]
+
+
+def find_thumbnails(owner: str, repo: str, branch: str, readme: str | None = None) -> list[str]:
+    if readme is None:
+        readme = fetch_readme(owner, repo)
+    if not readme:
         return []
     found = [(alt, url) for alt, url in IMG_MD.findall(readme)]
     for tag in IMG_HTML.findall(readme):
@@ -706,7 +743,9 @@ def cmd_draft(args) -> int:
 
     branch = info.get("default_branch", "main")
     icon, icon_source = icon_from(owner, repo, branch, args.icon) if args.icon else find_icon(owner, repo, branch, title)
-    thumbs = find_thumbnails(owner, repo, branch)
+    readme = fetch_readme(owner, repo)
+    thumbs = find_thumbnails(owner, repo, branch, readme)
+    commands = find_commands(readme)
 
     out = {
         "title": title,
@@ -721,12 +760,16 @@ def cmd_draft(args) -> int:
         out["homepage"] = info["homepage"].strip()
     if thumbs:
         out["thumbnails"] = ", ".join(thumbs)
+    if commands:
+        out["commands"] = "\n".join(commands)
     if ov.prereleases:
         out["prereleases"] = "yes"
 
     print(f"# https://{host}/{owner}/{repo}  stars={info.get('stargazers_count')}  "
           f"latest: {rel.tag} ({rel.date})  " + ", ".join(f"{a}={f.name}" for a, f in sorted(files.items())), file=sys.stderr)
     print(f"# icon from {icon_source}; {len(thumbs)} screenshot(s) found in the README", file=sys.stderr)
+    if commands:
+        print(f"# terminal commands from the README's 'Exposed commands' block: {', '.join(commands)}", file=sys.stderr)
     print(f"# category '{category}' and keywords are guesses from GitHub topics {topics or '(none)'}", file=sys.stderr)
     for n in notes:
         print(f"# {n}", file=sys.stderr)
