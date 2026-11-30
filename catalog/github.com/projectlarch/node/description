@@ -1,0 +1,9 @@
+JavaScript runtime with the npm and npx package tools
+
+Node.js runs JavaScript outside the browser, for command-line tools, web servers, build tools and scripts. This is the current long-term support (LTS) release, packaged from the official nodejs.org Linux binaries without recompiling anything.
+
+Installing it adds three terminal commands:
+
+- node, the JavaScript runtime
+- npm, the package manager
+- npx, which runs a package's command without installing it globally
