@@ -127,16 +127,16 @@ release publishes one, and adds a launcher to the system's app grid. For `github
 
 ```
 ~/.local/share/sawmill/github.com/localsend/localsend/app.AppImage    the app
-~/.local/share/sawmill/github.com/localsend/localsend/icon.png        icon from inside the AppImage
+~/.local/share/sawmill/github.com/localsend/localsend/icon.png        icon from the catalog
 ~/.local/share/sawmill/github.com/localsend/localsend/version         installed release tag
 ~/.local/share/applications/sawmill-github.com-localsend-localsend.desktop
 ```
 
 The launcher is the AppImage's own `.desktop` file (translations, categories, MIME types and actions
-kept), with `Exec`, `TryExec` and `Icon` pointing at the installed files. The `.desktop` file and icon are
-unpacked with the AppImage's `--appimage-extract`, so the AppImage's runtime runs briefly during install;
-the app itself does not. If the AppImage has no icon, the catalog's `icon.png` is used. Uninstall removes
-the launcher and the app's folder. A cancelled or failed first install leaves nothing behind.
+kept), with `Exec`, `TryExec` and `Icon` pointing at the installed files. The icon is the catalog's
+`icon.png`. The `.desktop` file is unpacked with the AppImage's `--appimage-extract`, so the AppImage's
+runtime runs briefly during install; the app itself does not. Uninstall removes the launcher and the
+app's folder. A cancelled or failed first install leaves nothing behind.
 
 **Terminal commands.** An entry with a `commands` file gets one symlink per name in `~/.local/bin`, all
 pointing at `app.AppImage`. This is for AppImages that pick what to run from the name they are started

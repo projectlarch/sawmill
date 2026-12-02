@@ -694,57 +694,14 @@ find_root_desktop (const char *root)
   return NULL;
 }
 
-/* If path is a symlink inside root, unpack its target too and return the resolved path. */
-static char *
-resolve_in_root (const char *appimage, const char *work, const char *root, const char *path, GCancellable *cancel)
-{
-  g_autofree char *current = g_strdup (path);
-
-  for (int hops = 0; hops < 5 && g_file_test (current, G_FILE_TEST_IS_SYMLINK); hops++)
-    {
-      g_autofree char *target = g_file_read_link (current, NULL);
-      g_autofree char *dir = g_path_get_dirname (current);
-      g_autofree char *joined = NULL;
-      g_autofree char *canon = NULL;
-      if (!target)
-        return NULL;
-      joined = g_path_is_absolute (target) ? g_build_filename (root, target, NULL) : g_build_filename (dir, target, NULL);
-      canon = g_canonicalize_filename (joined, NULL);
-      if (!g_str_has_prefix (canon, root))
-        return NULL;                                   /* points outside the AppImage */
-      if (!g_file_test (canon, G_FILE_TEST_EXISTS))
-        extract (appimage, work, canon + strlen (root) + 1, cancel, NULL);
-      g_free (current);
-      current = g_steal_pointer (&canon);
-    }
-  return g_file_test (current, G_FILE_TEST_IS_REGULAR) ? g_steal_pointer (&current) : NULL;
-}
-
-static const char *
-image_extension (const char *path)
-{
-  g_autofree char *head = NULL;
-  gsize len = 0;
-  if (!g_file_get_contents (path, &head, &len, NULL) || len < 8)
-    return NULL;
-  if (memcmp (head, "\x89PNG", 4) == 0)
-    return "png";
-  if (g_strstr_len (head, MIN (len, 512), "<svg") || g_str_has_prefix (head, "<?xml"))
-    return "svg";
-  return NULL;
-}
-
-/* Unpack the AppImage's .desktop file and its icon. Returns the parsed desktop file (or NULL) and the
- * icon path (or NULL), both inside work/. */
+/* Unpack the AppImage's .desktop file into work/ and return it parsed (or NULL). */
 static GKeyFile *
-read_appimage_metadata (Job *j, const char *work, char **icon_out, GCancellable *cancel)
+read_appimage_desktop (Job *j, const char *work, GCancellable *cancel)
 {
   g_autofree char *root = g_build_filename (work, "squashfs-root", NULL);
   g_autofree char *desktop = NULL;
   g_autoptr (GKeyFile) kf = NULL;
-  g_autofree char *icon_name = NULL;
 
-  *icon_out = NULL;
   if (!extract (j->appimage, work, "*.desktop", cancel, NULL) || !(desktop = find_root_desktop (root)))
     return NULL;
   kf = g_key_file_new ();
@@ -760,29 +717,6 @@ read_appimage_metadata (Job *j, const char *work, char **icon_out, GCancellable 
       g_key_file_set_string (kf, G_KEY_FILE_DESKTOP_GROUP, "StartupWMClass", base);
     }
 
-  icon_name = g_key_file_get_string (kf, G_KEY_FILE_DESKTOP_GROUP, G_KEY_FILE_DESKTOP_KEY_ICON, NULL);
-  if (icon_name && !strchr (icon_name, '/'))
-    {
-      const char *tries[][2] = {
-        { "%s.svg", NULL }, { "%s.png", NULL }, { ".DirIcon", NULL },
-        { "usr/share/icons/hicolor/scalable/apps/%s.svg", NULL },
-        { "usr/share/icons/hicolor/512x512/apps/%s.png", NULL },
-        { "usr/share/icons/hicolor/256x256/apps/%s.png", NULL },
-        { "usr/share/icons/hicolor/128x128/apps/%s.png", NULL },
-      };
-      for (guint i = 0; i < G_N_ELEMENTS (tries) && !*icon_out; i++)
-        {
-          g_autofree char *rel = strstr (tries[i][0], "%s") ? g_strdup_printf (tries[i][0], icon_name)
-                                                             : g_strdup (tries[i][0]);
-          g_autofree char *path = g_build_filename (root, rel, NULL);
-          g_autofree char *resolved = NULL;
-          if (!g_file_test (path, G_FILE_TEST_EXISTS) && !g_file_test (path, G_FILE_TEST_IS_SYMLINK))
-            extract (j->appimage, work, rel, cancel, NULL);
-          resolved = resolve_in_root (j->appimage, work, root, path, cancel);
-          if (resolved && image_extension (resolved))
-            *icon_out = g_steal_pointer (&resolved);
-        }
-    }
   return g_steal_pointer (&kf);
 }
 
@@ -983,8 +917,8 @@ install_thread (GTask *task, gpointer source, gpointer data, GCancellable *cance
   g_autoptr (GPtrArray) releases = NULL;
   g_autofree char *part = g_strconcat (j->appimage, ".part", NULL);
   g_autofree char *work = g_build_filename (j->install_dir, ".unpack", NULL);
-  g_autofree char *icon_src = NULL;
-  g_autofree char *icon_dest = NULL;
+  g_autofree char *icon_dest = g_build_filename (j->install_dir, "icon.png", NULL);
+  g_autofree char *old_svg = g_build_filename (j->install_dir, "icon.svg", NULL);
   g_autofree char *version_file = g_build_filename (j->install_dir, "version", NULL);
   g_autoptr (GKeyFile) meta = NULL;
   const char *arch = this_arch ();
@@ -1019,21 +953,11 @@ install_thread (GTask *task, gpointer source, gpointer data, GCancellable *cance
   report (j, "Adding to applications", 0.95);
   remove_tree (work);
   g_mkdir_with_parents (work, 0700);
-  meta = read_appimage_metadata (j, work, &icon_src, cancel);
+  meta = read_appimage_desktop (j, work, cancel);
   if (g_cancellable_set_error_if_cancelled (cancel, &error))
     goto fail;
-  if (!icon_src)
-    icon_src = g_strdup (j->catalog_icon);              /* no icon inside: use the catalog's */
-  {
-    const char *ext = image_extension (icon_src);
-    g_autofree char *old_png = g_build_filename (j->install_dir, "icon.png", NULL);
-    g_autofree char *old_svg = g_build_filename (j->install_dir, "icon.svg", NULL);
-    g_autofree char *name = g_strdup_printf ("icon.%s", ext ? ext : "png");
-    g_unlink (old_png);
-    g_unlink (old_svg);
-    icon_dest = g_build_filename (j->install_dir, name, NULL);
-  }
-  if (!copy_file (icon_src, icon_dest, &error) || !write_launcher (j, meta, icon_dest, &error)
+  g_unlink (old_svg);                                   /* left by versions that used the AppImage's icon */
+  if (!copy_file (j->catalog_icon, icon_dest, &error) || !write_launcher (j, meta, icon_dest, &error)
       || !link_commands (j, &error))
     goto fail;
   refresh_mime_cache (j->desktop);

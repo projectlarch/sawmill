@@ -7,7 +7,7 @@ G_BEGIN_DECLS
 
 /* Installed files, for an app with id "github.com/owner/repo":
  *   ~/.local/share/sawmill/github.com/owner/repo/app.AppImage
- *   ~/.local/share/sawmill/github.com/owner/repo/icon.png|svg      (from inside the AppImage)
+ *   ~/.local/share/sawmill/github.com/owner/repo/icon.png          (from the catalog)
  *   ~/.local/share/sawmill/github.com/owner/repo/version           (installed release tag)
  *   ~/.local/share/sawmill/github.com/owner/repo/commands          (links this app made, one per line)
  *   ~/.local/share/applications/sawmill-github.com-owner-repo.desktop
