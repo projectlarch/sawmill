@@ -1,0 +1,11 @@
+Run virtual machines and emulate other processor architectures
+
+QEMU is a machine emulator and virtualizer. It runs whole operating systems in virtual machines, close to native speed with KVM on an x86_64 host, and emulates many other architectures such as ARM, RISC-V, PowerPC and MIPS. It is used to test operating systems and installers, run software built for another platform and develop for embedded devices.
+
+This is an unofficial AppImage that bundles every QEMU tool. It runs qemu-system-x86_64 by default; name another tool as the first argument to run it instead.
+
+- Full system emulation for x86, ARM, RISC-V, PowerPC, MIPS, m68k and more
+- Hardware acceleration with KVM
+- UEFI firmware, TPM and virtiofsd included
+- Disk image tools: qemu-img, qemu-nbd and qemu-io
+- User-mode emulation to run single programs built for another architecture
