@@ -1241,6 +1241,12 @@ static void
 update_check_status (void)
 {
   g_autofree char *desc = NULL;
+  GtkWidget *button = adw_status_page_get_child (ui.updates_empty);
+
+  adw_status_page_set_title (ui.updates_empty, ui.checking ? "Checking for Updates" : "Up to Date");
+  adw_status_page_set_icon_name (ui.updates_empty, ui.checking ? "view-refresh-symbolic" : "object-select-symbolic");
+  if (button)
+    gtk_widget_set_sensitive (button, !ui.checking);
   if (ui.checking)
     desc = g_strdup ("Checking installed apps for updates…");
   else if (ui.last_check)
@@ -1272,6 +1278,8 @@ check_done (GObject *src, GAsyncResult *res, gpointer data)
       a->checked_at = g_get_real_time ();
       store_install_load_state (a);
       notify_app (a);
+      if (a->state == APP_UPDATE)
+        refresh_lists ();      /* show each update as soon as it is found, not after the whole round */
     }
   else if (error && g_error_matches (error, G_IO_ERROR, G_IO_ERROR_BUSY))
     {
