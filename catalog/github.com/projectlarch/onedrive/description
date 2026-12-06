@@ -1,0 +1,7 @@
+Keep your Microsoft OneDrive files in sync with a folder on this computer
+
+OneDrive signs in to your Microsoft account through your web browser, then keeps the Onedrive folder in your home folder in sync with OneDrive in the background. Changes you make on this computer are uploaded, and changes made elsewhere are downloaded. Syncing continues after you close the window, and starts again when you log in.
+
+The window shows whether everything is up to date, the files that synced most recently and how much storage is used. From it you can pause and resume syncing, open the folder, or sign out.
+
+Syncing is done by the OneDrive Client for Linux (abraunegg/onedrive), which is included. Installing the app also adds its command, onedrive, for use in a terminal.
