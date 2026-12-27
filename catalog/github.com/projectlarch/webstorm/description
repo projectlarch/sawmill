@@ -1,0 +1,12 @@
+Write, refactor and debug JavaScript and TypeScript in a full-featured IDE
+
+WebStorm is JetBrains' IDE for web development. It understands your whole project, so completion, navigation and refactoring work across JavaScript, TypeScript, HTML, CSS and frameworks such as React, Vue and Angular. This is an unofficial AppImage that repacks JetBrains' own Linux release, rebuilt automatically when a new stable version comes out.
+
+WebStorm is free for non-commercial use; commercial use needs a paid subscription. You accept JetBrains' agreement when you first start it.
+
+- Code completion, error checking and quick fixes as you type
+- Safe renames and other refactorings across the whole project
+- Built-in debugger and test runner
+- Git integration with diffs, branches and conflict resolution
+- Integrated terminal and npm script runner
+- Plugins for more languages, tools and themes
