@@ -1,0 +1,10 @@
+Look through photos and play videos in one fast viewer
+
+qimgv shows the images and videos in a folder in a single uncluttered window. Controls such as the thumbnail panel stay out of sight until you need them, and you move between files with the arrow keys or mouse wheel. Video playback is considered experimental by the project.
+
+- Thumbnail panel, folder view and slideshow mode
+- Video playback based on mpv
+- Crop, rotate and resize images
+- Copy or move files to favourite folders with a key press
+- High-quality image scaling
+- Configurable themes and keyboard shortcuts
