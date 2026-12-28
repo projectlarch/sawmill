@@ -1,0 +1,11 @@
+Format USB sticks, memory cards and other removable drives
+
+diskfmt is a small window for formatting removable drives, laid out much like the format dialog in Windows. Pick a drive, choose a file system and a label, and start. It suits people moving from Windows and anyone who wants sensible defaults without a full partition manager.
+
+Only removable devices are listed, which helps avoid wiping an internal disk by accident. Formatting is done through the UDisks2 system service, which must be present on the computer, and exFAT needs the exfatprogs package.
+
+- Formats to exFAT, FAT32, NTFS, ext4, XFS or Btrfs
+- Quick or full format, with a choice of allocation size and volume label
+- Creates a GPT or MBR partition table when formatting a whole drive
+- Defaults to exFAT when available, which supports large files and needs no extra permissions to write to
+- Command line for listing devices, formatting and cancelling jobs
