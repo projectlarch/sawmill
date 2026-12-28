@@ -66,6 +66,27 @@ is_our_link (const char *path, const char *appimage)
   return target && g_str_equal (target, appimage);
 }
 
+/* Point an installed launcher's StartupWMClass at the catalog's wm-class, so a catalog fix reaches
+ * apps installed before it without waiting for their next update. */
+static void
+sync_launcher_wm_class (StoreApp *a)
+{
+  g_autofree char *desktop = NULL;
+  g_autofree char *current = NULL;
+  g_autoptr (GKeyFile) kf = g_key_file_new ();
+
+  if (!a->wm_class)
+    return;
+  desktop = store_install_desktop_path (a);
+  if (!g_key_file_load_from_file (kf, desktop, G_KEY_FILE_KEEP_COMMENTS | G_KEY_FILE_KEEP_TRANSLATIONS, NULL))
+    return;
+  current = g_key_file_get_string (kf, G_KEY_FILE_DESKTOP_GROUP, "StartupWMClass", NULL);
+  if (g_strcmp0 (current, a->wm_class) == 0)
+    return;
+  g_key_file_set_string (kf, G_KEY_FILE_DESKTOP_GROUP, "StartupWMClass", a->wm_class);
+  g_key_file_save_to_file (kf, desktop, NULL);
+}
+
 void
 store_install_load_state (StoreApp *a)
 {
@@ -81,6 +102,7 @@ store_install_load_state (StoreApp *a)
       return;
     }
   a->state = APP_INSTALLED;
+  sync_launcher_wm_class (a);
   if (g_file_get_contents (version_file, &version, NULL, NULL))
     a->installed_version = g_strstrip (version);
   /* an unknown installed version also counts as outdated once a release is known */
@@ -142,6 +164,7 @@ typedef struct {
   gboolean          prereleases;
   char             *install_dir, *appimage, *desktop;
   GStrv             commands;       /* from the catalog */
+  char             *wm_class;       /* from the catalog, NULL when absent */
   StoreProgressFunc progress;
   gpointer          progress_data;
   double            last_reported;
@@ -157,7 +180,7 @@ job_free (Job *j)
   g_free (j->id); g_free (j->host); g_free (j->owner); g_free (j->repo); g_free (j->title); g_free (j->summary);
   g_free (j->catalog_icon); g_free (j->asset_rx); g_free (j->tag_pattern);
   g_free (j->install_dir); g_free (j->appimage); g_free (j->desktop);
-  g_strfreev (j->commands); g_strfreev (j->skipped_commands);
+  g_strfreev (j->commands); g_strfreev (j->skipped_commands); g_free (j->wm_class);
   g_free (j);
 }
 
@@ -694,6 +717,32 @@ find_root_desktop (const char *root)
   return NULL;
 }
 
+/* If path is a symlink inside root, unpack its target too and return the resolved path. */
+static char *
+resolve_in_root (const char *appimage, const char *work, const char *root, const char *path, GCancellable *cancel)
+{
+  g_autofree char *current = g_strdup (path);
+
+  for (int hops = 0; hops < 5 && g_file_test (current, G_FILE_TEST_IS_SYMLINK); hops++)
+    {
+      g_autofree char *target = g_file_read_link (current, NULL);
+      g_autofree char *dir = g_path_get_dirname (current);
+      g_autofree char *joined = NULL;
+      g_autofree char *canon = NULL;
+      if (!target)
+        return NULL;
+      joined = g_path_is_absolute (target) ? g_build_filename (root, target, NULL) : g_build_filename (dir, target, NULL);
+      canon = g_canonicalize_filename (joined, NULL);
+      if (!g_str_has_prefix (canon, root))
+        return NULL;                                   /* points outside the AppImage */
+      if (!g_file_test (canon, G_FILE_TEST_EXISTS))
+        extract (appimage, work, canon + strlen (root) + 1, cancel, NULL);
+      g_free (current);
+      current = g_steal_pointer (&canon);
+    }
+  return g_file_test (current, G_FILE_TEST_IS_REGULAR) ? g_steal_pointer (&current) : NULL;
+}
+
 /* Unpack the AppImage's .desktop file into work/ and return it parsed (or NULL). */
 static GKeyFile *
 read_appimage_desktop (Job *j, const char *work, GCancellable *cancel)
@@ -704,12 +753,19 @@ read_appimage_desktop (Job *j, const char *work, GCancellable *cancel)
 
   if (!extract (j->appimage, work, "*.desktop", cancel, NULL) || !(desktop = find_root_desktop (root)))
     return NULL;
+  {
+    /* often a link into usr/share/applications, which the pattern above does not unpack */
+    g_autofree char *link = g_steal_pointer (&desktop);
+    if (!(desktop = resolve_in_root (j->appimage, work, root, link, cancel)))
+      return NULL;
+  }
   kf = g_key_file_new ();
   if (!g_key_file_load_from_file (kf, desktop, G_KEY_FILE_KEEP_TRANSLATIONS, NULL))
     return NULL;
 
   /* Our launcher has a different file name than the app's own .desktop file, so GNOME would not
-   * match the app's window to it. Apps usually use their desktop file name as their window id. */
+   * match the app's window to it. Apps usually use their desktop file name as their window id.
+   * A catalog `wm-class` replaces this guess (write_launcher). */
   if (!g_key_file_has_key (kf, G_KEY_FILE_DESKTOP_GROUP, "StartupWMClass", NULL))
     {
       g_autofree char *base = g_path_get_basename (desktop);
@@ -788,6 +844,8 @@ write_launcher (Job *j, GKeyFile *from_appimage, const char *icon, GError **erro
   g_key_file_set_string (kf, G, G_KEY_FILE_DESKTOP_KEY_ICON, icon);
   g_key_file_set_string (kf, G, G_KEY_FILE_DESKTOP_KEY_TRY_EXEC, j->appimage);
   g_key_file_set_string (kf, G, "X-Sawmill-Id", j->id);
+  if (j->wm_class)                                               /* the catalog knows better than our guess */
+    g_key_file_set_string (kf, G, "StartupWMClass", j->wm_class);
   g_key_file_remove_key (kf, G, "DBusActivatable", NULL);        /* only the AppImage can start it */
 
   /* every Exec line (main entry and actions) points at the installed AppImage */
@@ -1011,6 +1069,7 @@ job_new (StoreApp *a, GTask *task)
   j->appimage = store_install_appimage_path (a);
   j->desktop = store_install_desktop_path (a);
   j->commands = g_strdupv (a->commands);
+  j->wm_class = g_strdup (a->wm_class);
   return j;
 }
 

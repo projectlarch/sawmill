@@ -86,6 +86,24 @@ read_commands (const char *dir)
   return g_strv_builder_end (b);
 }
 
+/* One line of printable ASCII without spaces, as window classes and Wayland app ids are. */
+static char *
+read_wm_class (const char *dir)
+{
+  char *v = read_line (dir, "wm-class");
+  if (!v)
+    return NULL;
+  for (const char *p = v; *p; p++)
+    if (*p <= ' ' || *p > '~')
+      {
+        g_free (v);
+        return NULL;
+      }
+  if (strlen (v) > 200)
+    g_clear_pointer (&v, g_free);
+  return v;
+}
+
 static GStrv
 tokens (const char *text)
 {
@@ -116,7 +134,7 @@ store_app_free (StoreApp *a)
   g_free (a->id); g_free (a->host); g_free (a->owner); g_free (a->repo); g_free (a->dir);
   g_free (a->title); g_free (a->summary); g_free (a->description);
   g_strfreev (a->keywords); g_strfreev (a->categories); g_strfreev (a->thumbnails); g_strfreev (a->commands);
-  g_free (a->developer); g_free (a->license); g_free (a->age_rating); g_free (a->homepage);
+  g_free (a->developer); g_free (a->license); g_free (a->age_rating); g_free (a->homepage); g_free (a->wm_class);
   g_free (a->asset_x86_64); g_free (a->asset_aarch64); g_free (a->tag_pattern); g_free (a->installed_version); g_free (a->latest_version);
   g_clear_object (&a->job);
   g_strfreev (a->tok_title); g_strfreev (a->tok_keywords); g_strfreev (a->tok_categories);
@@ -157,6 +175,7 @@ load_app (const char *dir, const char *host, const char *owner, const char *repo
   a->age_rating = read_line (dir, "age-rating");
   a->homepage = read_line (dir, "homepage");
   a->commands = read_commands (dir);
+  a->wm_class = read_wm_class (dir);
   a->tag_pattern = read_line (dir, "tag-pattern");
   {
     g_autofree char *pre = read_line (dir, "prereleases");

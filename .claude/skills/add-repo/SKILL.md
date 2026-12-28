@@ -1,6 +1,6 @@
 ---
 name: add-repo
-description: Add an app to the Sawmill catalog from a GitHub repository link. Checks that the repository's releases contain an AppImage, then writes catalog/github.com/<owner>/<repo>/ with title, description, keywords, categories, developer, license, age rating, homepage, screenshots and a 256x256 icon. Use when the user wants to add, submit or catalog an app or GitHub repo.
+description: Add an app to the Sawmill catalog from a GitHub repository link. Checks that the repository's releases contain an AppImage, then writes catalog/github.com/<owner>/<repo>/ with title, description, keywords, categories, developer, license, age rating, homepage, screenshots, a 256x256 icon and, when needed, the window id that makes docks and Alt+Tab show the app's icon. Use when the user wants to add, submit or catalog an app or GitHub repo.
 argument-hint: <github-repo-link>
 ---
 
@@ -107,6 +107,12 @@ draft fills it from a README block `Exposed commands:` followed by a fenced list
 ordinary GUI apps, and never list names of common system tools (`ls`, `sudo`, `python3`) unless the
 app really is that tool. Delete the file if empty.
 
+**wm-class**: written in step 4 from `probe`, never guessed. Docks, Alt+Tab and the app grid link
+a running window to the launcher only when the launcher's `StartupWMClass` equals the window id: the
+Wayland `app_id`, or for X11 apps the class part of `WM_CLASS` (second string, case matters:
+`"rustdesk", "Rustdesk"` → `Rustdesk`). Without a match the app shows a generic icon and a second dock
+entry.
+
 **icon.png**: the draft picks an image from the repository and makes it 256x256. **Always look at it**
 (read the PNG). It must be the app's own icon: not a wordmark with text, not another brand's logo, not
 a framework's default icon, not a nightly or beta variant. If it is wrong, find the right file and set it:
@@ -138,6 +144,26 @@ python3 tools/catalog.py resolve github.com/<owner>/<repo>
 `check` must report 0 problems. `resolve` must mark the release you expect as `LATEST`, with the main
 AppImage for each architecture. If not, add an override from step 3 and run again.
 
+Then check the window id (needs a graphical session; the app opens for a few seconds):
+
+```sh
+python3 tools/catalog.py probe github.com/<owner>/<repo>
+```
+
+- `result: write wm-class: <id>`: write that value to `catalog/github.com/<owner>/<repo>/wm-class`.
+- `result: the launcher guess matches`: no `wm-class` file.
+- `result: no window seen`: run again with `--seconds 60` (some apps scan hardware or plugins first).
+  If the app is already running here, single-instance apps hand the launch to the running copy: start a
+  separate copy with a throwaway profile, e.g. for Chromium and Electron apps
+  `--arg=--user-data-dir={tmp}/p` (VS Code-like apps also `--arg=--extensions-dir={tmp}/e`).
+  Terminal-only apps open no window and need no `wm-class`. If it still shows nothing, leave
+  `wm-class` out and tell the user the window id is unverified.
+- With both a Wayland `app_id` and X11 windows listed, use the `app_id`; the app is native Wayland.
+- Write the id as reported, even when it looks odd (`luajit`, `AppRun.wrapped`): that is what the window
+  says. Mention generic ids to the user, since another app reporting the same id would share the icon.
+
+If `probe` can't run (no desktop session), say so in the report and leave `wm-class` out.
+
 ## 5. Report
 
 Tell the user, briefly:
@@ -146,6 +172,7 @@ Tell the user, briefly:
 - the latest release and the file picked for each architecture,
 - the category and keywords chosen, with a few words on why,
 - where the icon came from, and how many screenshots were kept,
+- the window id `probe` saw and whether a `wm-class` file was written (or that it could not run),
 - anything to confirm: guessed license or age rating, unofficial AppImage, archived or forked
   repository, prereleases only, overrides added.
 

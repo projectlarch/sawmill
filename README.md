@@ -76,6 +76,7 @@ catalog/
     ├── homepage           optional, https
     ├── thumbnails         optional, comma-separated https screenshot URLs
     ├── commands           optional, terminal commands linked into ~/.local/bin (one per line)
+    ├── wm-class           optional, the window id the app reports, when the launcher's guess is wrong
     └── assets, tag-pattern, prereleases    optional overrides, only when the automatic pick is wrong
 ```
 
@@ -137,6 +138,15 @@ kept), with `Exec`, `TryExec` and `Icon` pointing at the installed files. The ic
 `icon.png`. The `.desktop` file is unpacked with the AppImage's `--appimage-extract`, so the AppImage's
 runtime runs briefly during install; the app itself does not. Uninstall removes the launcher and the
 app's folder. A cancelled or failed first install leaves nothing behind.
+
+**Window matching.** Docks, Alt+Tab and the app grid link a running window to its launcher through the
+launcher's `StartupWMClass`, which must equal the window id the app reports: its Wayland `app_id`, or for
+X11 apps the class part of `WM_CLASS` (`"rustdesk", "Rustdesk"` → `Rustdesk`). Sawmill takes it from the
+AppImage's `.desktop` file, or guesses the `.desktop` file's name. When that is wrong the app shows a
+generic icon and a second dock entry, and the catalog entry gets a `wm-class` file with the right value;
+Sawmill writes it into the launcher on install and update, and into already installed launchers when the
+catalog changes. `python3 tools/catalog.py probe <entry>` starts the app for a few seconds and says
+whether an entry needs one.
 
 **Terminal commands.** An entry with a `commands` file gets one symlink per name in `~/.local/bin`, all
 pointing at `app.AppImage`. This is for AppImages that pick what to run from the name they are started

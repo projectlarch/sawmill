@@ -43,6 +43,7 @@ typedef struct {
   char  *age_rating;
   char  *homepage;         /* NULL when absent */
   GStrv  commands;         /* terminal commands linked into ~/.local/bin, may be empty */
+  char  *wm_class;         /* StartupWMClass for the launcher, NULL when absent */
 
   /* optional release overrides (see README: picking the latest release) */
   char    *asset_x86_64;   /* regex, NULL when absent */

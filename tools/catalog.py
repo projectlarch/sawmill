@@ -15,6 +15,12 @@
         Replace only icon.png: from a file path in the app's repository, an https URL, or (without a
         source) the best guess. Always look at the result; the guess can pick the wrong image.
 
+    catalog.py probe <ENTRY | APPIMAGE> [--seconds N] [--arg ARG ...]
+        Download the entry's AppImage for this computer (or take a local file), start it for a few
+        seconds and report the window id its windows use (Wayland app_id, or the class part of the
+        X11 WM_CLASS). Says whether the entry needs a wm-class file for the launcher to match.
+        Needs a graphical session; a window may briefly appear.
+
 An ENTRY is a path inside catalog/, e.g. github.com/localsend/localsend.
 
 Layout (the client clones this repository and reads these files directly):
@@ -35,6 +41,9 @@ Layout (the client clones this repository and reads these files directly):
         thumbnails    optional: comma-separated https image URLs
         commands      optional: terminal commands, one per line; each is linked as ~/.local/bin/<name>
                       to the AppImage, which must pick what to run from the name it is started as
+        wm-class      optional: the window id the app's windows report (Wayland app_id, or the class
+                      part of X11 WM_CLASS); written to the launcher as StartupWMClass so docks and
+                      Alt+Tab show the app's icon. Only when `probe` says the guess is wrong.
         assets        optional override: lines "<arch> <regex>" (x86_64, aarch64)
         tag-pattern   optional override: regex release tags must match
         prereleases   optional override: "yes" to allow prereleases
@@ -68,11 +77,12 @@ AGE_RATINGS = ("all", "7+", "12+", "16+", "18+")
 HOSTS = {"github.com": "github", "gitlab.com": "gitlab", "codeberg.org": "gitea"}
 
 REQUIRED = ("title", "description", "keywords", "categories", "icon.png", "developer", "license", "age-rating")
-OPTIONAL = ("homepage", "thumbnails", "commands", "assets", "tag-pattern", "prereleases")
+OPTIONAL = ("homepage", "thumbnails", "commands", "wm-class", "assets", "tag-pattern", "prereleases")
 
 NAME_PART = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 KEYWORD = re.compile(r"^[a-z0-9][a-z0-9+.-]*$")
 COMMAND = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$")
+WM_CLASS = re.compile(r"^[!-~]{1,200}$")                    # printable ASCII, no spaces (the client checks the same)
 SPDX = re.compile(r"^(LicenseRef-[A-Za-z0-9.-]+|[A-Za-z0-9.+-]+)( (AND|OR|WITH) [A-Za-z0-9.+-]+)*$")
 
 
@@ -225,6 +235,9 @@ def check_entry(d: Path, root: Path, category_ids: set[str]) -> list[str]:
                 errs.append(f"commands: '{c}' must be a plain name: letters, digits and . _ + - (max 64, starts with a letter or digit)")
         if len(set(cmds)) != len(cmds):
             errs.append("commands: duplicates")
+
+    if (wm := one_line("wm-class", 200)) is not None and not WM_CLASS.match(wm):
+        errs.append(f"wm-class: '{wm}' must be printable ASCII without spaces")
 
     icon = d / "icon.png"
     if icon.is_file():
@@ -789,6 +802,192 @@ def cmd_draft(args) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- probe: the window id an app uses
+
+SET_APP_ID = re.compile(r'set_app_id\("([^"]*)"\)')
+
+
+def x11_windows() -> set[str]:
+    if not os.environ.get("DISPLAY") or not shutil.which("xprop"):
+        return set()
+    out = subprocess.run(["xprop", "-root", "_NET_CLIENT_LIST"], capture_output=True, text=True).stdout
+    return set(re.findall(r"0x[0-9a-f]+", out))
+
+
+def x11_class(window: str) -> tuple[str, str] | None:
+    """(instance, class) of an X11 window's WM_CLASS."""
+    out = subprocess.run(["xprop", "-id", window, "WM_CLASS"], capture_output=True, text=True).stdout
+    parts = re.findall(r'"([^"]*)"', out)
+    return (parts[0], parts[1]) if len(parts) >= 2 else None
+
+
+def appimage_desktop(appimage: Path, work: Path) -> Path | None:
+    """The AppImage's own .desktop file, unpacked into work/squashfs-root."""
+    try:
+        subprocess.run([str(appimage), "--appimage-extract", "*.desktop"], cwd=work, timeout=60,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return None
+    root = work / "squashfs-root"
+    found = sorted(root.glob("*.desktop"))
+    if not found:
+        return None
+    desktop = found[0]
+    for _ in range(5):                                      # often a link into usr/share/applications
+        if not desktop.is_symlink():
+            break
+        target = os.readlink(desktop)
+        target = (root / target.lstrip("/")) if target.startswith("/") else (desktop.parent / target)
+        target = Path(os.path.normpath(target))
+        if root not in target.parents:
+            return None
+        if not target.exists() and not target.is_symlink():
+            subprocess.run([str(appimage), "--appimage-extract", str(target.relative_to(root))], cwd=work,
+                           timeout=60, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        desktop = target
+    return desktop if desktop.is_file() else None
+
+
+def desktop_key(path: Path, key: str) -> str | None:
+    group = None
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.startswith("["):
+            group = line.strip()
+        elif group == "[Desktop Entry]" and line.startswith(key + "="):
+            return line.split("=", 1)[1].strip()
+    return None
+
+
+def run_and_watch(appimage: Path, work: Path, seconds: int, extra: list[str]) -> tuple[list[str], list[tuple[str, str]]]:
+    """Start the AppImage in its own process group, collect Wayland app ids and new X11 windows'
+    WM_CLASS, then stop the whole group."""
+    import signal
+    import time
+    log = work / "wayland.log"
+    before = x11_windows()
+    env = dict(os.environ, WAYLAND_DEBUG="client")
+    with open(log, "wb") as f:
+        proc = subprocess.Popen([str(appimage), *[a.replace("{tmp}", str(work)) for a in extra]], cwd=work, env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=f, start_new_session=True)
+    app_ids: list[str] = []
+    classes: list[tuple[str, str]] = []
+    deadline, found_at = time.monotonic() + seconds, None
+    try:
+        while time.monotonic() < deadline and proc.poll() is None:
+            time.sleep(0.5)
+            for a in SET_APP_ID.findall(log.read_text(errors="replace")):
+                if a not in app_ids:
+                    app_ids.append(a)
+            for w in x11_windows() - before:
+                c = x11_class(w)
+                if c and c not in classes:
+                    classes.append(c)
+            if (app_ids or classes) and found_at is None:
+                found_at = time.monotonic()
+                deadline = min(deadline, found_at + 2)        # a moment for more windows, then stop
+    finally:
+        for sig, wait in ((signal.SIGTERM, 5), (signal.SIGKILL, 5)):
+            try:
+                os.killpg(proc.pid, sig)
+            except ProcessLookupError:
+                break
+            try:
+                proc.wait(wait)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        kill_strays(work)
+    return app_ids, classes
+
+
+def kill_strays(work: Path) -> None:
+    """Stop processes that left the process group (some AppImage runtimes start a new session) but
+    still run from the probe's folder."""
+    import signal
+    import time
+    def strays() -> list[int]:
+        found = []
+        for proc_dir in Path("/proc").iterdir():
+            if not proc_dir.name.isdigit() or int(proc_dir.name) == os.getpid():
+                continue
+            try:
+                cwd = os.readlink(proc_dir / "cwd")
+            except OSError:
+                continue
+            if cwd == str(work) or cwd.startswith(str(work) + "/") or cwd == f"{work} (deleted)":
+                found.append(int(proc_dir.name))
+        return found
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        pids = strays()
+        if not pids:
+            return
+        for pid in pids:
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                pass
+        time.sleep(3)
+
+
+def cmd_probe(args) -> int:
+    import platform
+    root = Path(args.catalog)
+    with tempfile.TemporaryDirectory(prefix="sawmill-probe-") as tmp:
+        work = Path(tmp)
+        local = Path(args.target)
+        d = None
+        if local.is_file():
+            appimage = work / "app.AppImage"
+            shutil.copyfile(local, appimage)
+        else:
+            host, owner, repo = parse_entry(args.target)
+            d = root / host / owner / repo
+            picked = pick_latest(fetch_releases(host, owner, repo), load_overrides(d) if d.is_dir() else Overrides({}, None, False))
+            arch = platform.machine()
+            if not picked or arch not in picked[1]:
+                raise ToolError(f"no AppImage for {arch} in the latest release")
+            asset = picked[1][arch]
+            print(f"# downloading {asset.name} ({picked[0].tag})", file=sys.stderr)
+            appimage = work / "app.AppImage"
+            req = urllib.request.Request(asset.url, headers={"User-Agent": "sawmill-catalog-tool"})
+            with urllib.request.urlopen(req, timeout=60) as r, open(appimage, "wb") as f:
+                shutil.copyfileobj(r, f, 1 << 20)
+        appimage.chmod(0o755)
+
+        desktop = appimage_desktop(appimage, work)
+        own = desktop_key(desktop, "StartupWMClass") if desktop else None
+        guess = own or (desktop.name[:-len(".desktop")] if desktop else None)
+        print(f"desktop file:   {desktop.name if desktop else '(none)'}")
+        print(f"StartupWMClass: {own or '(not set)'}")
+        print(f"launcher guess: {guess or '(none)'}")
+
+        if not os.environ.get("WAYLAND_DISPLAY") and not os.environ.get("DISPLAY"):
+            raise ToolError("no graphical session: run this from a desktop terminal")
+        print(f"# starting the app for up to {args.seconds}s", file=sys.stderr)
+        app_ids, classes = run_and_watch(appimage, work, args.seconds, args.arg)
+        for a in app_ids:
+            print(f"wayland app_id: {a}")
+        for inst, cls in classes:
+            print(f"x11 WM_CLASS:   instance {inst!r}, class {cls!r}")
+
+        # GNOME matches StartupWMClass against the Wayland app_id or the X11 class part
+        ids = app_ids + [cls for _, cls in classes]
+        if not ids:
+            print("result: no window seen (terminal-only app, single-instance app already running, or too slow: "
+                  "try --seconds 30)")
+            return 1
+        current = read_line(d / "wm-class") if d and (d / "wm-class").exists() else None
+        want = ids[0]
+        if guess in ids:
+            print("result: the launcher guess matches; no wm-class needed" +
+                  (f" (the entry has wm-class '{current}': delete it unless it is also in the list above)" if current and current not in ids else ""))
+        elif current in ids:
+            print(f"result: wm-class '{current}' is correct")
+        else:
+            print(f"result: write wm-class: {want}")
+        return 0
+
+
 # ---------------------------------------------------------------- main
 
 def main(argv=None) -> int:
@@ -808,9 +1007,16 @@ def main(argv=None) -> int:
     i = sub.add_parser("icon", help="replace an entry's icon.png")
     i.add_argument("entry", help="an entry like github.com/owner/repo")
     i.add_argument("source", nargs="?", help="file path in the repository or https URL (default: best guess)")
+    pr = sub.add_parser("probe", help="start the app briefly and report the window id it uses")
+    pr.add_argument("target", help="an entry like github.com/owner/repo, or a local AppImage file")
+    pr.add_argument("--seconds", type=int, default=15, help="how long to wait for a window (default: %(default)s)")
+    pr.add_argument("--arg", action="append", default=[],
+                    help="argument for the app, repeatable; {tmp} is a fresh folder (e.g. --arg=--user-data-dir={tmp}/profile "
+                         "to start a second copy of an app that is already running)")
     args = p.parse_args(argv)
     try:
-        return {"check": cmd_check, "resolve": cmd_resolve, "draft": cmd_draft, "icon": cmd_icon}[args.cmd](args)
+        return {"check": cmd_check, "resolve": cmd_resolve, "draft": cmd_draft, "icon": cmd_icon,
+                "probe": cmd_probe}[args.cmd](args)
     except ToolError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
