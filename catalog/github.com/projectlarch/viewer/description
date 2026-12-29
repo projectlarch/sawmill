@@ -1,0 +1,11 @@
+Look at photos and play videos in one uncluttered window
+
+Viewer opens photos and videos from the file manager and keeps out of the way: the controls sit over the picture and disappear when the mouse is still. Started on its own, it shows the first photo or video in your Pictures folder.
+
+It is made for Larch OS and uses the system's own Python, GTK 4, libadwaita, GStreamer and glycin, so it may not start on other distributions.
+
+- Rotate photos left or right and crop them
+- Save the result as a new file, leaving the original as it was
+- Play and pause videos, and skip back or forward 10 seconds
+- Keeps the screen on while a video plays
+- Follows the GNOME look, in light and dark
